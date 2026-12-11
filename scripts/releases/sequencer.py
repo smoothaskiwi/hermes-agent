@@ -151,10 +151,13 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
             raise ValueError("A claim without a workflow needs its immutable claim time")
         now = now or datetime.now(UTC)
         return ("running", None) if now < claimed_at + CLAIM_GRACE else ("burned", None)
-    run_ids = {row.get("id") for row in runs}
-    if len(run_ids) != 1 or None in run_ids:
-        raise ValueError("Stable claim owns multiple workflow runs")
-    latest = max(runs, key=lambda row: row.get("run_attempt", 0))
+    run_ids = [row.get("id") for row in runs]
+    ids = [run_id for run_id in run_ids if isinstance(run_id, int)]
+    if len(ids) != len(run_ids):
+        raise ValueError("Stable workflow run id is invalid")
+    # A retry (release.py retry) is a new run of the same claim; the newest run decides.
+    newest = max(ids)
+    latest = max((row for row in runs if row.get("id") == newest), key=lambda row: row.get("run_attempt", 0))
     attempt = latest.get("run_attempt")
     if not isinstance(attempt, int) or attempt < 1:
         raise ValueError("Stable workflow run attempt is invalid")
@@ -359,7 +362,8 @@ def discover(repository: str, run=output) -> list[dict]:
             matching_runs = [row for row in workflow_runs if is_claim_run(
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
                 head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
-            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
+            latest = max(matching_runs, key=lambda row: (row.get("id") or 0, row.get("run_attempt", 0)),
+                         default=None)
             jobs = _waived_run_jobs(repository, latest, waivers, run)
             state, retry = classify_runs(
                 matching_runs,
